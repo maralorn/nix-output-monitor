@@ -3,8 +3,7 @@ module NOM.IO (interact, mainIOLoop, StreamParser, Stream, Window, Output) where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (Concurrently (Concurrently, runConcurrently))
 import Control.Concurrent.STM (check, swapTVar, writeTMVar)
-import Control.Concurrent.Async (concurrently_, race_)
-import Control.Concurrent.STM (check, newTChanIO, swapTVar)
+import Control.Concurrent.STM (newTChanIO)
 import Control.Exception
 import Data.ByteString qualified as ByteString
 import Data.ByteString.Builder qualified as Builder
@@ -17,7 +16,6 @@ import NOM.Error (NOMError)
 import NOM.Print (Config (..))
 import NOM.Print.Table as Table (bold, displayWidth, displayWidthBS, markup, red, truncate)
 import NOM.State (PrintNameStyle (..), PrintState (..), initPrintState)
-import NOM.Update.Monad (UpdateMonad, getNow)
 import NOM.Update.Monad (CheckStorePathEnv (..), UpdateMonad, getNow)
 import Relude
 import Streamly.Data.Fold qualified as Fold
