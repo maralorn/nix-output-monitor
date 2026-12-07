@@ -178,7 +178,6 @@
             (lib.getBin pkgs.haskellPackages.weeder)
             pkgs.cabal-install
             pkgs.pv
-            pkgs.haskellPackages.fourmolu
           ];
           withHoogle = true;
           inherit (self.checks.${system}.git-hooks-check) shellHook;
