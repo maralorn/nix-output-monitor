@@ -2,8 +2,7 @@ module NOM.IO (interact, mainIOLoop, StreamParser, Stream, Window, Output) where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (Concurrently (Concurrently, runConcurrently))
-import Control.Concurrent.STM (check, swapTVar, writeTMVar)
-import Control.Concurrent.STM (newTChanIO)
+import Control.Concurrent.STM (check, newTChanIO, swapTVar, writeTMVar)
 import Control.Exception
 import Data.ByteString qualified as ByteString
 import Data.ByteString.Builder qualified as Builder
@@ -317,20 +316,20 @@ mainIOLoop config parser updater maintenance printerMay finalize initialState in
             case (print_state.freeze, print_state.printHelp) of
               (True, _) -> pure () -- Freezing the output, do not print anything.
               _ ->
-                  writeStateToScreen
-                    (not config.silent)
-                    linesVar
-                    state_var
-                    print_state_var 
-                    output_builder_var
-                    refresh_display_var
-                    maintenance
-                    printer
-                    output_handle
+                writeStateToScreen
+                  (not config.silent)
+                  linesVar
+                  state_var
+                  print_state_var
+                  output_builder_var
+                  refresh_display_var
+                  maintenance
+                  printer
+                  output_handle
           keepPrinting :: IO ()
           keepPrinting = forever do
-            runConcurrently $
-              (Concurrently (threadDelay minFrameDuration) *> Concurrently waitForInput)
+            runConcurrently
+              $ (Concurrently (threadDelay minFrameDuration) *> Concurrently waitForInput)
               <|> Concurrently (threadDelay maxFrameDuration)
               <|> Concurrently (atomically $ takeTMVar new_user_input)
             writeToScreen
