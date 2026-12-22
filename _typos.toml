@@ -1,2 +1,2 @@
 [default]
-extend-ignore-identifiers-re = ["bimap", "tpe"]
+extend-ignore-identifiers-re = ["bimap", "tpe", "MapCRtoLF"]

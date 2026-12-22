@@ -6,6 +6,7 @@ import Control.Concurrent.STM (check, newTChanIO, swapTVar, writeTMVar)
 import Control.Exception
 import Data.ByteString qualified as ByteString
 import Data.ByteString.Builder qualified as Builder
+import Data.ByteString.Char8 (hGetSome)
 import Data.ByteString.Char8 qualified as ByteString
 import Data.Set qualified as Set
 import Data.Text qualified as Text
@@ -250,14 +251,6 @@ withWatchStoreDir k =
     )
     \(_, check_env) -> k check_env
 
-getKey :: IO [Char]
-getKey = reverse <$> getKey' ""
- where
-  getKey' chars = do
-    char <- System.IO.getChar
-    more <- System.IO.hReady stdin
-    (if more then getKey' else return) (char : chars)
-
 mainIOLoop ::
   forall update state.
   Config ->
@@ -292,23 +285,25 @@ mainIOLoop config parser updater maintenance printerMay finalize initialState in
             writeTMVar print_state_var $ print_state{printHelp = not print_state.printHelp}
             writeTMVar new_user_input ()
 
-          keepProcessingStdin = forever $ do
-            key <- getKey
-            case key of
-              "n" -> do
-                atomically $ do
-                  print_state <- readTMVar print_state_var
-                  let print_state_style = if print_state.printName == PrintName then PrintDerivationPath else PrintName
-                  writeTMVar print_state_var $ print_state{printName = print_state_style, printHelp = False}
-                  writeTMVar new_user_input ()
-              "?" -> toggleHelp
-              "h" -> toggleHelp
-              "f" -> do
-                atomically $ do
-                  print_state <- readTMVar print_state_var
-                  writeTMVar print_state_var $ print_state{freeze = not print_state.freeze, printHelp = False}
-                  writeTMVar new_user_input ()
-              _ -> pure ()
+          keepProcessingStdin =
+            -- We want the ICANON attribute to be unset so the tty doesn't block until newline.
+            withFile "/dev/tty" ReadMode \hdl -> forever $ do
+              key <- hGetSome hdl 1
+              case key of
+                "n" -> do
+                  atomically $ do
+                    print_state <- readTMVar print_state_var
+                    let print_state_style = if print_state.printName == PrintName then PrintDerivationPath else PrintName
+                    writeTMVar print_state_var $ print_state{printName = print_state_style, printHelp = False}
+                    writeTMVar new_user_input ()
+                "?" -> toggleHelp
+                "h" -> toggleHelp
+                "f" -> do
+                  atomically $ do
+                    print_state <- readTMVar print_state_var
+                    writeTMVar print_state_var $ print_state{freeze = not print_state.freeze, printHelp = False}
+                    writeTMVar new_user_input ()
+                _ -> pure ()
 
           writeToScreen :: IO ()
           writeToScreen = do

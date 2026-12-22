@@ -1,6 +1,7 @@
 module Main (main) where
 
 import Control.Concurrent (ThreadId, myThreadId, throwTo)
+import Control.Exception (bracket)
 import Control.Exception qualified as Exception
 import Control.Monad.Trans.Writer.CPS (runWriterT)
 import Data.ByteString qualified as ByteString
@@ -31,8 +32,11 @@ import System.Console.Terminal.Size (Window)
 import System.Environment qualified as Environment
 import System.IO qualified
 import System.IO.Error qualified as IOError
+import System.Posix (OpenMode (ReadOnly), defaultFileFlags)
 import System.Posix qualified as System
+import System.Posix.IO (closeFd, openFd)
 import System.Posix.Signals qualified as Signals
+import System.Posix.Terminal (TerminalMode (..), TerminalState (..), getTerminalAttributes, setTerminalAttributes, withMode, withoutMode)
 import System.Process.Typed (proc, runProcess)
 import System.Process.Typed qualified as Process
 
@@ -184,6 +188,7 @@ monitorHandle update config input_handle = withParser \streamParser -> do
       hSetBuffering stdout (BlockBuffering (Just 1_000_000))
       System.IO.hSetBuffering stdin NoBuffering
       System.IO.hSetEcho stdin False
+      configureTerminalAttributes
 
       current_system <- Exception.handle ((Nothing <$) . printIOException) $ Just . decodeUtf8 <$> Process.readProcessStdout_ (Process.proc "nix" ["eval", "--extra-experimental-features", "nix-command", "--impure", "--raw", "--expr", "builtins.currentSystem"])
       first_state <- initialStateFromBuildPlatform current_system
@@ -262,3 +267,51 @@ helpText =
     , "Please see the readme for more details:"
     , "https://code.maralorn.de/maralorn/nix-output-monitor#readme"
     ]
+
+-- Taken from the vty-unix library distributed under BSD-3-Clause (Copyright (c) 2023, Jonathan Daugherty)
+-- https://github.com/jtdaugherty/vty-unix/blob/main/src/Graphics/Vty/Platform/Unix/Input.hs
+
+{- | Construct two IO actions: one to configure the terminal for Vty and
+one to restore the terminal mode flags to the values they had at the
+time this function was called.
+
+This function constructs a configuration action to clear the
+following terminal mode flags:
+
+* IXON disabled: disables software flow control on outgoing data.
+This stops the process from being suspended if the output terminal
+cannot keep up.
+
+* Raw mode is used for input.
+
+* ISIG (enables keyboard combinations that result in
+signals)
+
+* ECHO (input is not echoed to the output)
+
+* ICANON (canonical mode (line mode) input is not used)
+
+* IEXTEN (extended functions are disabled)
+
+The configuration action also explicitly sets these flags:
+
+* ICRNL (input carriage returns are mapped to newlines)
+-}
+configureTerminalAttributes :: IO ()
+configureTerminalAttributes = bracket
+  (openFd "/dev/tty" ReadOnly defaultFileFlags)
+  closeFd
+  \fd -> do
+    original <- getTerminalAttributes fd
+    let vtyMode = foldl' withMode clearedFlags flagsToSet
+        clearedFlags = foldl' withoutMode original flagsToUnset
+        flagsToSet =
+          [ MapCRtoLF -- ICRNL
+          ]
+        flagsToUnset =
+          [ StartStopOutput -- IXON
+          , EnableEcho -- ECHO
+          , ProcessInput -- ICANON
+          , ExtendedFunctions -- IEXTEN
+          ]
+    setTerminalAttributes fd vtyMode Immediately
