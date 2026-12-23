@@ -1,8 +1,13 @@
+import Control.Concurrent.STM (newTChanIO)
 import Data.ByteString.Char8 qualified as ByteString
 import Data.Set (singleton)
 import NOM.Builds
+import NOM.NixMessage.JSON (MessageAction (..), NixJSONMessage (..), Verbosity (..))
 import NOM.NixMessage.OldStyle (NixOldStyleMessage (..))
 import NOM.Parser
+import NOM.State.Initial (initialStateFromBuildPlatform)
+import NOM.Update (updateStateNixJSONMessage)
+import NOM.Update.Monad (CheckStorePathEnv (..))
 import NOM.Util (parseOne)
 import Relude
 import Relude.Unsafe qualified as Unsafe
@@ -119,5 +124,12 @@ main = do
               "result matches"
               (Failed (Derivation $ StorePath "d055cqki6z1vll144kvj496cknwvwi44" "build-fail") (ExitCode 1))
               result
+        , "Print warnings which the daemon sent as errors" ~: do
+            env <- MkCheckStorePathEnv <$> newTVarIO False <*> newTVarIO mempty <*> newTChanIO
+            initial_state <- initialStateFromBuildPlatform (Just "x86_64-linux")
+            let warning = "\ESC[35;1mwarning:\ESC[0m ignoring untrusted substituter 'https://example.org'"
+            ((errs, output), _) <- usingReaderT env $ updateStateNixJSONMessage (Message MkMessageAction{level = Error, message = warning}) initial_state
+            assertEqual "no errors" 0 (length errs)
+            assertEqual "the warning is printed" (encodeUtf8 warning <> "\n") output
         ]
   if errors counts + failures counts == 0 then exitSuccess else exitFailure
