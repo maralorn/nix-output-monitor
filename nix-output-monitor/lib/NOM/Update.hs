@@ -218,6 +218,11 @@ processJsonMessage = \case
           whenJust
             (snd <$> parseOneText Parser.oldStyleParser (stripped <> "\n"))
             (\old_style_parse_result -> void $ processResult old_style_parse_result)
+  -- Nix forwards everything that the daemon logs, warnings included, with level Error.
+  Message MkMessageAction{message, level = Error}
+    | Text.isPrefixOf "warning:" (stripANSICodes message) -> do
+        tell [Right (encodeUtf8 message)]
+        noChange
   Message MkMessageAction{message} | Just suffix <- Text.stripPrefix "evaluating file '" message -> withChange do
     let file_name = Text.dropEnd 1 suffix
     now <- getNow
