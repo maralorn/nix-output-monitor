@@ -210,10 +210,11 @@ interact ::
   Finalizer state ->
   Stream (Either NOMError ByteString) ->
   Handle ->
+  Maybe Handle ->
   state ->
   IO state
-interact config parser updater maintenance printer finalize input_stream output_handle initialState =
-  mainIOLoop config parser updater maintenance (Just (printer, output_handle)) finalize initialState input_stream
+interact config parser updater maintenance printer finalize input_stream output_handle ttyHdl initialState =
+  mainIOLoop config parser updater maintenance (Just (printer, output_handle)) finalize ttyHdl initialState input_stream
 
 -- frame durations are passed to threadDelay and thus are given in microseconds
 
@@ -259,10 +260,11 @@ mainIOLoop ::
   (Double -> state -> state) ->
   Maybe (OutputFunc state, Handle) ->
   Finalizer state ->
+  Maybe Handle ->
   state ->
   Stream (Either NOMError ByteString) ->
   IO state
-mainIOLoop config parser updater maintenance printerMay finalize initialState inputStream = do
+mainIOLoop config parser updater maintenance printerMay finalize ttyHdl initialState inputStream = do
   state_var <- newTMVarIO initialState
   print_state_var <- newTMVarIO initPrintState
   new_user_input <- newEmptyTMVarIO
@@ -285,25 +287,25 @@ mainIOLoop config parser updater maintenance printerMay finalize initialState in
             writeTMVar print_state_var $ print_state{printHelp = not print_state.printHelp}
             writeTMVar new_user_input ()
 
-          keepProcessingStdin =
-            -- We want the ICANON attribute to be unset so the tty doesn't block until newline.
-            withFile "/dev/tty" ReadMode \hdl -> forever $ do
-              key <- hGetSome hdl 1
-              case key of
-                "n" -> do
-                  atomically $ do
-                    print_state <- readTMVar print_state_var
-                    let print_state_style = if print_state.printName == PrintName then PrintDerivationPath else PrintName
-                    writeTMVar print_state_var $ print_state{printName = print_state_style, printHelp = False}
-                    writeTMVar new_user_input ()
-                "?" -> toggleHelp
-                "h" -> toggleHelp
-                "f" -> do
-                  atomically $ do
-                    print_state <- readTMVar print_state_var
-                    writeTMVar print_state_var $ print_state{freeze = not print_state.freeze, printHelp = False}
-                    writeTMVar new_user_input ()
-                _ -> pure ()
+          keepProcessingStdin
+            | Just hdl <- ttyHdl = forever $ do
+                key <- hGetSome hdl 1
+                case key of
+                  "n" -> do
+                    atomically $ do
+                      print_state <- readTMVar print_state_var
+                      let print_state_style = if print_state.printName == PrintName then PrintDerivationPath else PrintName
+                      writeTMVar print_state_var $ print_state{printName = print_state_style, printHelp = False}
+                      writeTMVar new_user_input ()
+                  "?" -> toggleHelp
+                  "h" -> toggleHelp
+                  "f" -> do
+                    atomically $ do
+                      print_state <- readTMVar print_state_var
+                      writeTMVar print_state_var $ print_state{freeze = not print_state.freeze, printHelp = False}
+                      writeTMVar new_user_input ()
+                  _ -> pure ()
+            | otherwise = pure ()
 
           writeToScreen :: IO ()
           writeToScreen = do
