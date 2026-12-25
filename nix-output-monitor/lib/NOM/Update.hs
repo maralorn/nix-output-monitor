@@ -14,7 +14,7 @@ import Data.Set qualified as Set
 import Data.Strict qualified as Strict
 import Data.Text qualified as Text
 import Data.Time (UTCTime)
-import NOM.Builds (Derivation (..), FailType, Host (..), HostContext (..), StorePath (..), forgetProto, parseDerivation, parseIndentedStoreObject, parseStorePath)
+import NOM.Builds (Derivation (..), FailType, Host (..), HostContext (..), forgetProto, parseDerivation, parseIndentedStoreObject, parseStorePath)
 import NOM.Error (NOMError)
 import NOM.NixMessage.JSON (Activity, ActivityId, ActivityResult (..), MessageAction (..), NixJSONMessage (..), ResultAction (..), StartAction (..), StopAction (..), Verbosity (..))
 import NOM.NixMessage.JSON qualified as JSON
@@ -48,6 +48,7 @@ import NOM.State (
   derivationToAnyOutPath,
   getDerivationId,
   getDerivationInfos,
+  getDrvPnameOrName,
   getStorePathId,
   getStorePathInfos,
   outPathToDerivation,
@@ -76,11 +77,6 @@ import Relude
 import System.Console.ANSI (SGR (Reset), setSGRCode)
 
 type ProcessingT m a = (UpdateMonad m, MonadNOMState m) => WriterT [Either NOMError ByteString] m a
-
-getReportName :: DerivationInfo -> Text
-getReportName drv = case drv.pname of
-  Strict.Just pname -> pname
-  Strict.Nothing -> Text.dropWhileEnd (`Set.member` fromList ".1234567890-") drv.name.storePath.name
 
 setInputReceived :: (MonadNOMState m) => m Bool
 setInputReceived = do
@@ -290,7 +286,7 @@ activityPrefix activities = case activities of
   Just (JSON.Build derivation _) -> do
     drvInfo <- lookupDerivationInfos derivation
     nomState <- get
-    pure $ toText (setSGRCode [Reset]) <> markup blue (appendDifferingPlatform nomState drvInfo (getReportName drvInfo) <> "> ")
+    pure $ toText (setSGRCode [Reset]) <> markup blue (appendDifferingPlatform nomState drvInfo (getDrvPnameOrName drvInfo) <> "> ")
   _ -> pure ""
 
 reportFinishingBuilds :: (MonadCacheBuildReports m, MonadNow m) => Host WithoutContext -> NonEmpty (DerivationInfo, Double) -> m BuildReportMap
@@ -324,7 +320,7 @@ injectBuildReports host builds = do
   insertBuildReport :: UTCTime -> DerivationInfo -> Int -> BuildReportMap -> BuildReportMap
   insertBuildReport now name =
     Map.singleton now
-      >>> Map.insertWith (<>) (host, getReportName name)
+      >>> Map.insertWith (<>) (host, getDrvPnameOrName name)
       >>> fmap (fmap enforceHistoryLimit)
 
 enforceHistoryLimit :: Map UTCTime Int -> Map UTCTime Int
@@ -461,7 +457,7 @@ uploaded host pathId end =
 
 building :: Host WithContext -> Derivation -> Double -> Maybe ActivityId -> ProcessingT m ()
 building host drvName now activityId = do
-  reportName <- getReportName <$> lookupDerivationInfos drvName
+  reportName <- getDrvPnameOrName <$> lookupDerivationInfos drvName
   lastNeeded <- (median <=< Map.lookup (forgetProto host, reportName)) . (.buildReports) <$> get
   drvId <- lookupDerivation drvName
   updateDerivationState drvId

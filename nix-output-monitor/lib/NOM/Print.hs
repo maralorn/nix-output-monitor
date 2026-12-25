@@ -39,6 +39,7 @@ import NOM.State (
   StorePathSet,
   TransferInfo (..),
   getDerivationInfos,
+  getDrvPnameOrName,
   getStorePathInfos,
   inputStorePaths,
  )
@@ -544,7 +545,7 @@ printBuilds nomState@MkNOMState{..} print_state hostAbbrevs limits = printBuilds
         printStyle = print_state.printName
         progressMay = activityField #progress
         storePathName = case printStyle of
-          PrintName -> drvInfo.name.storePath.name
+          PrintName -> getDrvPnameOrName drvInfo
           PrintDerivationPath -> "/nix/store/" <> drvInfo.name.storePath.hash <> "-" <> drvInfo.name.storePath.name <> ".drv"
         phaseMay = activityField #phase
         drvName = appendDifferingPlatform nomState drvInfo storePathName

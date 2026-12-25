@@ -29,6 +29,7 @@ module NOM.State (
   initPrintState,
   BuildReportMap,
   getDerivationInfos,
+  getDrvPnameOrName,
   updateSummaryForStorePath,
   clearDerivationIdFromSummary,
   clearStorePathsFromSummary,
@@ -313,6 +314,11 @@ getStorePathId path = do
         modifying' #storePathIds $ Map.insert path key
         pure key
   gets (Map.lookup path . (.storePathIds)) >>= maybe newId pure
+
+getDrvPnameOrName :: DerivationInfo -> Text
+getDrvPnameOrName drv = case drv.pname of
+  Strict.Just pname -> pname
+  Strict.Nothing -> Text.dropWhileEnd (`Set.member` fromList ".1234567890-") drv.name.storePath.name
 
 getDerivationId :: (MonadNOMState m) => Derivation -> m DerivationId
 getDerivationId drv = do
