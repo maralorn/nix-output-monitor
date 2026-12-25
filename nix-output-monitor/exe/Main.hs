@@ -30,7 +30,6 @@ import Relude
 import System.Console.ANSI qualified as Terminal
 import System.Console.Terminal.Size (Window)
 import System.Environment qualified as Environment
-import System.IO qualified
 import System.IO.Error (IOError)
 import System.IO.Error qualified as IOError
 import System.Posix (OpenMode (ReadOnly), defaultFileFlags)
@@ -188,8 +187,6 @@ monitorHandle update config input_handle = withParser \streamParser -> do
     do
       Terminal.hHideCursor outputHandle
       hSetBuffering stdout (BlockBuffering (Just 1_000_000))
-      System.IO.hSetBuffering stdin NoBuffering
-      System.IO.hSetEcho stdin False
       withConfiguredTerminalAttributes \tty ->
         do
           current_system <- Exception.handle ((Nothing <$) . printIOException) $ Just . decodeUtf8 <$> Process.readProcessStdout_ (Process.proc "nix" ["eval", "--extra-experimental-features", "nix-command", "--impure", "--raw", "--expr", "builtins.currentSystem"])
