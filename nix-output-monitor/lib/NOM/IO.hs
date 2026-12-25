@@ -1,11 +1,12 @@
-module NOM.IO (interact, processTextStream, StreamParser, Stream) where
+module NOM.IO (interact, mainIOLoop, StreamParser, Stream, Window, Output) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (concurrently_, race_)
-import Control.Concurrent.STM (check, newTChanIO, swapTVar)
+import Control.Concurrent.Async (Concurrently (Concurrently, runConcurrently))
+import Control.Concurrent.STM (check, newTChanIO, swapTVar, writeTMVar)
 import Control.Exception
 import Data.ByteString qualified as ByteString
 import Data.ByteString.Builder qualified as Builder
+import Data.ByteString.Char8 (hGetSome)
 import Data.ByteString.Char8 qualified as ByteString
 import Data.Set qualified as Set
 import Data.Text qualified as Text
@@ -14,6 +15,7 @@ import NOM.Builds (StorePath, parseStorePath, storePrefix)
 import NOM.Error (NOMError)
 import NOM.Print (Config (..))
 import NOM.Print.Table as Table (bold, displayWidth, displayWidthBS, markup, red, truncate)
+import NOM.State (PrintNameStyle (..), PrintState (..), initPrintState)
 import NOM.Update.Monad (CheckStorePathEnv (..), UpdateMonad, getNow)
 import Relude
 import Streamly.Data.Fold qualified as Fold
@@ -32,7 +34,7 @@ type Output = Text
 
 type UpdateFunc update state = forall m. (UpdateMonad m) => update -> StateT state m ([NOMError], ByteString, Bool)
 
-type OutputFunc state = state -> Maybe Window -> (ZonedTime, Double) -> Output
+type OutputFunc state = state -> PrintState -> Maybe Window -> (ZonedTime, Double) -> Output
 
 type Finalizer state = forall m. (MonadIO m, UpdateMonad m) => StateT state m ()
 
@@ -69,13 +71,14 @@ writeStateToScreen ::
   Bool ->
   TVar Int ->
   TMVar state ->
+  TMVar PrintState ->
   TVar [ByteString] ->
   TVar Bool ->
   (Double -> state -> state) ->
   OutputFunc state ->
   Handle ->
   IO ()
-writeStateToScreen pad printed_lines_var nom_state_var nix_output_buffer_var refresh_display_var maintenance printer output_handle = do
+writeStateToScreen pad printed_lines_var nom_state_var print_state_var nix_output_buffer_var refresh_display_var maintenance printer output_handle = do
   nowClock <- getZonedTime
   now <- getNow
   terminalSize <-
@@ -98,11 +101,10 @@ writeStateToScreen pad printed_lines_var nom_state_var nix_output_buffer_var ref
     nix_output_raw <- swapTVar nix_output_buffer_var []
     pure (nom_state, nix_output_raw)
   -- ====
-
+  print_state <- atomically $ readTMVar print_state_var
   let nix_output = ByteString.lines $ ByteString.concat $ reverse nix_output_raw
       nix_output_length = length nix_output
-
-      nom_output = ByteString.lines $ encodeUtf8 $ truncateOutput terminalSize (printer nom_state terminalSize (nowClock, now))
+      nom_output = ByteString.lines $ encodeUtf8 $ truncateOutput terminalSize (printer nom_state print_state terminalSize (nowClock, now))
       nom_output_length = length nom_output
 
       -- We will try to calculate how many lines we can draw without reaching the end
@@ -208,10 +210,11 @@ interact ::
   Finalizer state ->
   Stream (Either NOMError ByteString) ->
   Handle ->
+  Maybe Handle ->
   state ->
   IO state
-interact config parser updater maintenance printer finalize input_stream output_handle initialState =
-  processTextStream config parser updater maintenance (Just (printer, output_handle)) finalize initialState input_stream
+interact config parser updater maintenance printer finalize input_stream output_handle ttyHdl initialState =
+  mainIOLoop config parser updater maintenance (Just (printer, output_handle)) finalize ttyHdl initialState input_stream
 
 -- frame durations are passed to threadDelay and thus are given in microseconds
 
@@ -249,7 +252,7 @@ withWatchStoreDir k =
     )
     \(_, check_env) -> k check_env
 
-processTextStream ::
+mainIOLoop ::
   forall update state.
   Config ->
   StreamParser update ->
@@ -257,16 +260,19 @@ processTextStream ::
   (Double -> state -> state) ->
   Maybe (OutputFunc state, Handle) ->
   Finalizer state ->
+  Maybe Handle ->
   state ->
   Stream (Either NOMError ByteString) ->
   IO state
-processTextStream config parser updater maintenance printerMay finalize initialState inputStream = do
+mainIOLoop config parser updater maintenance printerMay finalize ttyHdl initialState inputStream = do
   state_var <- newTMVarIO initialState
+  print_state_var <- newTMVarIO initPrintState
+  new_user_input <- newEmptyTMVarIO
   output_builder_var <- newTVarIO []
   refresh_display_var <- newTVarIO False
   withWatchStoreDir \check_path_env -> do
-    let keepProcessing :: IO ()
-        keepProcessing =
+    let keepProcessingNixCmd :: IO ()
+        keepProcessingNixCmd =
           inputStream
             & Stream.tap (errorsToBuilderFold output_builder_var)
             & Stream.mapMaybe rightToMaybe
@@ -274,24 +280,62 @@ processTextStream config parser updater maintenance printerMay finalize initialS
             & Stream.fold (Fold.drainMapM (runUpdate check_path_env output_builder_var state_var refresh_display_var updater))
         waitForInput :: IO ()
         waitForInput = atomically $ check =<< readTVar refresh_display_var
-    printerMay & maybe keepProcessing \(printer, output_handle) -> do
+    printerMay & maybe keepProcessingNixCmd \(printer, output_handle) -> do
       linesVar <- newTVarIO 0
-      let writeToScreen :: IO ()
-          writeToScreen =
-            writeStateToScreen
-              (not config.silent)
-              linesVar
-              state_var
-              output_builder_var
-              refresh_display_var
-              maintenance
-              printer
-              output_handle
+      let toggleHelp :: IO () = atomically $ do
+            print_state <- readTMVar print_state_var
+            writeTMVar print_state_var $ print_state{printHelp = not print_state.printHelp}
+            writeTMVar new_user_input ()
+
+          keepProcessingStdin
+            | Just hdl <- ttyHdl = forever $ do
+                key <- hGetSome hdl 1
+                case key of
+                  "n" -> do
+                    atomically $ do
+                      print_state <- readTMVar print_state_var
+                      let print_state_style = if print_state.printName == PrintName then PrintDerivationPath else PrintName
+                      writeTMVar print_state_var $ print_state{printName = print_state_style, printHelp = False}
+                      writeTMVar new_user_input ()
+                  "?" -> toggleHelp
+                  "h" -> toggleHelp
+                  "f" -> do
+                    atomically $ do
+                      print_state <- readTMVar print_state_var
+                      writeTMVar print_state_var $ print_state{freeze = not print_state.freeze, printHelp = False}
+                      writeTMVar new_user_input ()
+                  _ -> pure ()
+            | otherwise = pure ()
+
+          writeToScreen :: IO ()
+          writeToScreen = do
+            print_state <- atomically $ readTMVar print_state_var
+            case (print_state.freeze, print_state.printHelp) of
+              (True, _) -> pure () -- Freezing the output, do not print anything.
+              _ ->
+                writeStateToScreen
+                  (not config.silent)
+                  linesVar
+                  state_var
+                  print_state_var
+                  output_builder_var
+                  refresh_display_var
+                  maintenance
+                  printer
+                  output_handle
           keepPrinting :: IO ()
           keepPrinting = forever do
-            race_ (concurrently_ (threadDelay minFrameDuration) waitForInput) (threadDelay maxFrameDuration)
+            runConcurrently
+              $ (Concurrently (threadDelay minFrameDuration) *> Concurrently waitForInput)
+              <|> Concurrently (threadDelay maxFrameDuration)
+              <|> Concurrently (atomically $ takeTMVar new_user_input)
             writeToScreen
-      race_ keepProcessing keepPrinting
+
+      runConcurrently
+        $ Concurrently keepProcessingNixCmd
+        <|> Concurrently keepProcessingStdin
+        <|> Concurrently keepPrinting
+
       atomically (takeTMVar state_var) >>= \s ->
         runReaderT (execStateT finalize s) check_path_env >>= atomically . putTMVar state_var
       writeToScreen

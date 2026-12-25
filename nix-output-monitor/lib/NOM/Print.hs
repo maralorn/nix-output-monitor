@@ -30,6 +30,8 @@ import NOM.State (
   InputDerivation (..),
   MonadNOMState,
   NOMState (..),
+  PrintNameStyle (..),
+  PrintState (..),
   ProgressState (..),
   StorePathId,
   StorePathInfo (..),
@@ -37,6 +39,7 @@ import NOM.State (
   StorePathSet,
   TransferInfo (..),
   getDerivationInfos,
+  getDrvPnameOrName,
   getStorePathInfos,
   inputStorePaths,
  )
@@ -165,8 +168,8 @@ printErrors errors maxHeight =
 compactError :: Text -> Text
 compactError = fst . Text.breakOn "\n       last 10 log lines:"
 
-stateToText :: Config -> NOMState -> Maybe (Window Int) -> (ZonedTime, Double) -> Text
-stateToText config buildState@MkNOMState{..} = printWithSize
+stateToText :: Config -> NOMState -> PrintState -> Maybe (Window Int) -> (ZonedTime, Double) -> Text
+stateToText config buildState@MkNOMState{..} printState = printWithSize
  where
   printWithSize :: Maybe (Window Int) -> (ZonedTime, Double) -> Text
   printWithSize maybeWindow = printWithTime
@@ -196,7 +199,7 @@ stateToText config buildState@MkNOMState{..} = printWithSize
         horizontal
         (vertical <> " ")
         (vertical <> " ")
-        (printBuilds buildState hostAbbrevs maxWindow now)
+        (if not printState.printHelp then printBuilds buildState printState hostAbbrevs maxWindow now else helpString)
     errorDisplay = printErrors nixErrors maxWindow.height
     traceDisplay = printTraces nixTraces maxWindow.height
   -- evalMessage = case evaluationState.lastFileName of
@@ -378,11 +381,12 @@ ifTimeDurRelevant dur mod' = memptyIfFalse (dur > 1) (mod' [clock, printDuration
 
 printBuilds ::
   NOMState ->
+  PrintState ->
   Map Text Text ->
   Window Int ->
   Double ->
   NonEmpty Text
-printBuilds nomState@MkNOMState{..} hostAbbrevs limits = printBuildsWithTime
+printBuilds nomState@MkNOMState{..} print_state hostAbbrevs limits = printBuildsWithTime
  where
   hostLabel :: Bool -> Host WithContext -> Text
   hostLabel color host = (if color then markup magenta else id) $ fromMaybe (toText host) (Map.lookup (toText $ forgetProto host) hostAbbrevs)
@@ -538,9 +542,13 @@ printBuilds nomState@MkNOMState{..} hostAbbrevs limits = printBuildsWithTime
           activityId <- Strict.toLazy activityId'
           activity_status <- Map.lookup activityId.value nomState.activities
           Strict.toLazy $ view field activity_status
+        printStyle = print_state.printName
         progressMay = activityField #progress
+        storePathName = case printStyle of
+          PrintName -> getDrvPnameOrName drvInfo
+          PrintDerivationPath -> "/nix/store/" <> drvInfo.name.storePath.hash <> "-" <> drvInfo.name.storePath.name <> ".drv"
         phaseMay = activityField #phase
-        drvName = appendDifferingPlatform nomState drvInfo drvInfo.name.storePath.name
+        drvName = appendDifferingPlatform nomState drvInfo storePathName
         downloadingOutputs = store_paths_in_map drvInfo.dependencySummary.runningDownloads
         uploadingOutputs = store_paths_in_map drvInfo.dependencySummary.runningUploads
         plannedDownloads = store_paths_in drvInfo.dependencySummary.plannedDownloads
@@ -706,3 +714,12 @@ printDuration diff
 
 timeDiffSeconds :: Int -> Text
 timeDiffSeconds = printDuration . fromIntegral
+
+helpString :: NonEmpty Text
+helpString =
+  fromList
+    [ markup bold " Key Bindings"
+    , "n: toggle derivation name/derivation path print"
+    , "f: toggle screen freeze"
+    , "? or h: toggle help view"
+    ]

@@ -8,7 +8,7 @@ import Data.Text qualified as Text
 import Data.Text.IO qualified as TextIO
 import NOM.Builds (parseStorePath)
 import NOM.Error (NOMError)
-import NOM.IO (processTextStream)
+import NOM.IO (mainIOLoop)
 import NOM.IO.Input (NOMInput (..), UpdateResult (..), inputStream)
 import NOM.IO.Input.JSON ()
 import NOM.IO.Input.OldStyle (OldStyleInput)
@@ -114,7 +114,7 @@ testBuild name config asserts =
 testProcess :: forall input. (NOMInput input) => Stream.Stream IO ByteString -> IO NOMState
 testProcess input = withParser @input \streamParser -> do
   first_state <- initialStateFromBuildPlatform (Just "x86_64-linux")
-  processTextStream @input @NOMState (MkConfig False False) streamParser stateUpdater (\now -> maintainState now) Nothing finalizer first_state (Right <$> input)
+  mainIOLoop @input @NOMState (MkConfig False False) streamParser stateUpdater (\now -> maintainState now) Nothing finalizer Nothing first_state (Right <$> input)
 
 stateUpdater :: forall input m. (NOMInput input, UpdateMonad m) => input -> StateT NOMState m ([NOMError], ByteString, Bool)
 stateUpdater input = do

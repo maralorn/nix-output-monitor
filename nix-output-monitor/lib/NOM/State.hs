@@ -24,8 +24,12 @@ module NOM.State (
   InterestingActivity (..),
   InputDerivation (..),
   EvalInfo (..),
+  PrintState (..),
+  PrintNameStyle (..),
+  initPrintState,
   BuildReportMap,
   getDerivationInfos,
+  getDrvPnameOrName,
   updateSummaryForStorePath,
   clearDerivationIdFromSummary,
   clearStorePathsFromSummary,
@@ -238,6 +242,23 @@ makeFieldLabelsNoPrefix ''EvalInfo
 data ProgressState = JustStarted | InputReceived | Finished
   deriving stock (Show, Eq, Ord)
 
+data PrintNameStyle = PrintName | PrintDerivationPath deriving stock (Show, Eq, Ord)
+
+data PrintState = MkPrintState
+  { printName :: PrintNameStyle
+  , printHelp :: Bool
+  , freeze :: Bool
+  }
+  deriving stock (Show, Eq, Ord)
+
+initPrintState :: PrintState
+initPrintState =
+  MkPrintState
+    { printName = PrintName
+    , printHelp = False
+    , freeze = False
+    }
+
 type BuildReportMap = Map (Host WithoutContext, Text) (Map UTCTime Int)
 
 data NOMState = MkNOMState
@@ -293,6 +314,11 @@ getStorePathId path = do
         modifying' #storePathIds $ Map.insert path key
         pure key
   gets (Map.lookup path . (.storePathIds)) >>= maybe newId pure
+
+getDrvPnameOrName :: DerivationInfo -> Text
+getDrvPnameOrName drv = case drv.pname of
+  Strict.Just pname -> pname
+  Strict.Nothing -> Text.dropWhileEnd (`Set.member` fromList ".1234567890-") drv.name.storePath.name
 
 getDerivationId :: (MonadNOMState m) => Derivation -> m DerivationId
 getDerivationId drv = do

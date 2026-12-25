@@ -1,6 +1,7 @@
 module Main (main) where
 
 import Control.Concurrent (ThreadId, myThreadId, throwTo)
+import Control.Exception (bracket, catch)
 import Control.Exception qualified as Exception
 import Control.Monad.Trans.Writer.CPS (runWriterT)
 import Data.ByteString qualified as ByteString
@@ -17,7 +18,7 @@ import NOM.IO.Input.OldStyle (OldStyleInput)
 import NOM.NixMessage.JSON (NixJSONMessage)
 import NOM.Print (Config (..), stateToText)
 import NOM.Print.Table (markup, red)
-import NOM.State (DependencySummary (..), NOMState (..), ProgressState (..))
+import NOM.State (DependencySummary (..), NOMState (..), PrintState, ProgressState (..))
 import NOM.State.CacheId.Map qualified as CMap
 import NOM.State.Initial (initialStateFromBuildPlatform)
 import NOM.Update (checkFinishedBuilds, maintainState)
@@ -29,9 +30,14 @@ import Relude
 import System.Console.ANSI qualified as Terminal
 import System.Console.Terminal.Size (Window)
 import System.Environment qualified as Environment
+import System.IO.Error (IOError)
 import System.IO.Error qualified as IOError
+import System.Posix (OpenMode (ReadOnly), defaultFileFlags)
 import System.Posix qualified as System
+import System.Posix.IO (closeFd, openFd)
+import System.Posix.IO.ByteString (fdToHandle)
 import System.Posix.Signals qualified as Signals
+import System.Posix.Terminal (TerminalMode (..), TerminalState (..), getControllingTerminalName, getTerminalAttributes, setTerminalAttributes, withMode, withoutMode)
 import System.Process.Typed (proc, runProcess)
 import System.Process.Typed qualified as Process
 
@@ -39,7 +45,7 @@ type MainThreadId = ThreadId
 
 data ProcessState = MkProcessState
   { updaterState :: NOMState
-  , printFunction :: Maybe (Window Int) -> (ZonedTime, Double) -> Text
+  , printFunction :: PrintState -> Maybe (Window Int) -> (ZonedTime, Double) -> Text
   }
 
 makeFieldLabelsNoPrefix ''ProcessState
@@ -181,14 +187,15 @@ monitorHandle update config input_handle = withParser \streamParser -> do
     do
       Terminal.hHideCursor outputHandle
       hSetBuffering stdout (BlockBuffering (Just 1_000_000))
-
-      current_system <- Exception.handle ((Nothing <$) . printIOException) $ Just . decodeUtf8 <$> Process.readProcessStdout_ (Process.proc "nix" ["eval", "--extra-experimental-features", "nix-command", "--impure", "--raw", "--expr", "builtins.currentSystem"])
-      first_state <- initialStateFromBuildPlatform current_system
-      let first_process_state = MkProcessState first_state (stateToText config first_state)
-      interact @update config streamParser (processStateUpdater config) (\now -> #updaterState %~ maintainState now) (.printFunction) (finalizer config) (inputStream update input_handle) outputHandle first_process_state
-      `Exception.finally` do
-        Terminal.hShowCursor outputHandle
-        ByteString.hPut outputHandle "\n" -- We print a new line after finish, because in normal nom state the last line is not empty.
+      withConfiguredTerminalAttributes \tty ->
+        do
+          current_system <- Exception.handle ((Nothing <$) . printIOException) $ Just . decodeUtf8 <$> Process.readProcessStdout_ (Process.proc "nix" ["eval", "--extra-experimental-features", "nix-command", "--impure", "--raw", "--expr", "builtins.currentSystem"])
+          first_state <- initialStateFromBuildPlatform current_system
+          let first_process_state = MkProcessState first_state (stateToText config first_state)
+          interact @update config streamParser (processStateUpdater config) (\now -> #updaterState %~ maintainState now) (.printFunction) (finalizer config) (inputStream update input_handle) outputHandle tty first_process_state
+          `Exception.finally` do
+            Terminal.hShowCursor outputHandle
+            ByteString.hPut outputHandle "\n" -- We print a new line after finish, because in normal nom state the last line is not empty.
   pure finalState.updaterState
 
 {-# INLINE processStateUpdater #-}
@@ -259,3 +266,64 @@ helpText =
     , "Please see the readme for more details:"
     , "https://code.maralorn.de/maralorn/nix-output-monitor#readme"
     ]
+
+-- Taken from the vty-unix library distributed under BSD-3-Clause (Copyright (c) 2023, Jonathan Daugherty)
+-- https://github.com/jtdaugherty/vty-unix/blob/main/src/Graphics/Vty/Platform/Unix/Input.hs
+
+{- | Construct two IO actions: one to configure the terminal for Vty and
+one to restore the terminal mode flags to the values they had at the
+time this function was called.
+
+This function constructs a configuration action to clear the
+following terminal mode flags:
+
+* IXON disabled: disables software flow control on outgoing data.
+This stops the process from being suspended if the output terminal
+cannot keep up.
+
+* Raw mode is used for input.
+
+* ISIG (enables keyboard combinations that result in
+signals)
+
+* ECHO (input is not echoed to the output)
+
+* ICANON (canonical mode (line mode) input is not used)
+
+* IEXTEN (extended functions are disabled)
+
+The configuration action also explicitly sets these flags:
+
+* ICRNL (input carriage returns are mapped to newlines)
+-}
+withConfiguredTerminalAttributes :: (Maybe Handle -> IO a) -> IO a
+withConfiguredTerminalAttributes k = do
+  tty <- fmap Just getControllingTerminalName `catch` \(_ :: IOError) -> pure Nothing
+  case tty of
+    Nothing -> k Nothing
+    Just hasTty -> do
+      bracket
+        do
+          fd <- openFd hasTty ReadOnly defaultFileFlags
+          original <- getTerminalAttributes fd
+          pure (fd, original)
+        ( \(fd, original) -> do
+            setTerminalAttributes fd original Immediately
+            closeFd fd
+        )
+        ( \(fd, original) -> do
+            let vtyMode = foldl' withMode clearedFlags flagsToSet
+                clearedFlags = foldl' withoutMode original flagsToUnset
+                flagsToSet =
+                  [ MapCRtoLF -- ICRNL
+                  ]
+                flagsToUnset =
+                  [ StartStopOutput -- IXON
+                  , EnableEcho -- ECHO
+                  , ProcessInput -- ICANON
+                  , ExtendedFunctions -- IEXTEN
+                  ]
+            setTerminalAttributes fd vtyMode Immediately
+            hdl <- fdToHandle fd
+            k (Just hdl)
+        )
